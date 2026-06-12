@@ -164,4 +164,20 @@ if uploaded_file is not None:
                     
                 else:
                     ultima_fecha = df_lote['Fecha Evaluación'].max()
-                    df_ultima = df_lote[df_lote['Fecha
+                    df_ultima = df_lote[df_lote['Fecha Evaluación'] == ultima_fecha].copy()
+                    
+                    if df_ultima.empty or 'Calibre' not in df_ultima.columns:
+                        st.warning(f"No hay datos de calibre para el lote {lote} en la fecha {ultima_fecha}.")
+                        continue
+                        
+                    fig, ax = plt.subplots(figsize=(13, 8))
+                    titulo = f'EVALUACIÓN DE CALIDAD POR CALIBRES (Fecha: {ultima_fecha})\nLOTE EVALUADO: {lote} ({hoja_seleccionada})'
+                    procesar_y_graficar(ax, df_ultima, titulo, x_col='Calibre')
+                    plt.tight_layout()
+                    st.pyplot(fig)
+        elif generar and not lotes_seleccionados:
+            st.warning("⚠️ Selecciona al menos un lote de la lista lateral.")
+    else:
+        st.error("❌ ERROR: Faltan las columnas requeridas ('Fecha Evaluación', 'Lote', 'Materia Seca (%)').")
+else:
+    st.info("Por favor, sube un archivo Excel en el panel izquierdo para comenzar.")
