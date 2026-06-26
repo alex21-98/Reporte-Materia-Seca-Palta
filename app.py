@@ -16,17 +16,17 @@ def cargar_datos(archivo, hoja):
     df_temp = pd.read_excel(archivo, sheet_name=hoja)
     df_temp['Variedad'] = hoja
     
-    # Se añade 'Fundo' a las columnas requeridas obligatorias
     columnas_requeridas = ['Fecha Evaluación', 'Materia Seca (%)', 'Lote', 'Fundo']
     
     if all(col in df_temp.columns for col in columnas_requeridas):
-        df_temp['Fecha Evaluación'] = pd.to_datetime(df_temp['Fecha Evaluación']).dt.strftime('%y-%m-%d')
+        # Mantenemos la fecha como datetime real para poder extraer semana, mes, año
+        df_temp['Fecha Evaluación'] = pd.to_datetime(df_temp['Fecha Evaluación'], errors='coerce')
         df_temp['Materia Seca (%)'] = pd.to_numeric(df_temp['Materia Seca (%)'], errors='coerce')
 
         if df_temp['Materia Seca (%)'].mean() <= 2.0:
             df_temp['Materia Seca (%)'] = df_temp['Materia Seca (%)'] * 100
             
-        return df_temp.dropna(subset=['Fundo', 'Lote', 'Materia Seca (%)']).copy()
+        return df_temp.dropna(subset=['Fundo', 'Lote', 'Materia Seca (%)', 'Fecha Evaluación']).copy()
     else:
         return None
 
@@ -111,7 +111,8 @@ def procesar_y_graficar(ax, df_filtrado, titulo_sub, x_col):
     ax.set_xticks(range(len(nuevas_etiquetas_x)))
     ax.set_xticklabels(nuevas_etiquetas_x)
 
-    if x_col == 'Fecha Evaluación':
+    # Ahora verificamos si es Periodo para rotar las etiquetas
+    if x_col == 'Periodo':
         ax.set_xticklabels(ax.get_xticklabels(), rotation=45, ha='right')
 
     ax.yaxis.grid(True, linestyle='-', alpha=0.3, color='gray')
@@ -140,19 +141,32 @@ if uploaded_file is not None:
         fundos_disponibles = sorted(df['Fundo'].unique().tolist())
         fundos_seleccionados = st.sidebar.multiselect("Selecciona los Fundos:", fundos_disponibles)
         
-        # Filtrar el DataFrame según los fundos seleccionados para actualizar la lista de lotes
         if fundos_seleccionados:
             df_filtrado_fundo = df[df['Fundo'].isin(fundos_seleccionados)]
         else:
             df_filtrado_fundo = df.copy()
             
-        # Filtro 2: Selección de Lotes (Dinámico según los fundos seleccionados)
+        # Filtro 2: Selección de Lotes
         lotes_disponibles = sorted(df_filtrado_fundo['Lote'].unique().tolist())
-        lotes_seleccionados = st.sidebar.multiselect("Selecciona los Lotes:", lotes_disponibles)
+        lotes_seleccionados = st.sidebar.multiselect("Selecciona los Lotes (Opcional):", lotes_disponibles, default=lotes_disponibles)
+        
+        st.sidebar.header("3. Configuración del Gráfico")
+        
+        # NUEVO: Nivel de Agrupación (Fundo general vs Detalle Lote)
+        nivel_agrupacion = st.sidebar.radio(
+            "Nivel de Análisis:",
+            ["Resumen General por Fundo", "Detalle Específico por Lote"]
+        )
+        
+        # NUEVO: Agrupación Temporal
+        temporalidad = st.sidebar.selectbox(
+            "Agrupación Temporal (Para evolución):",
+            ["Día", "Semana", "Mes", "Año"]
+        )
         
         tipo_reporte = st.sidebar.radio(
             "Tipo de Reporte:",
-            ['Reporte General (Evolución por Fecha)', 'Desglose por Calibres (Última Evaluación)']
+            ['Reporte General (Evolución temporal)', 'Desglose por Calibres (Última Evaluación)']
         )
         
         generar = st.sidebar.button("Generar Reportes", type="primary")
@@ -168,36 +182,72 @@ if uploaded_file is not None:
             else:
                 sns.set_theme(style="white", rc={"axes.edgecolor": ".8", "axes.linewidth": 1})
                 
-                # Filtrar datos por los Fundos y Lotes seleccionados definitivamente
+                # 1. Filtramos la data maestra según selección
                 df_reporte = df_filtrado_fundo[df_filtrado_fundo['Lote'].isin(lotes_seleccionados)].copy()
                 
-                # Agrupamiento y procesamiento por cada combinación única de Fundo y Lote
-                grupos = df_reporte.groupby(['Fundo', 'Lote'])
-                
-                for (fundo, lote), df_grupo in grupos:
-                    if df_grupo.empty:
-                        continue
+                # 2. Creamos la columna 'Periodo' según la temporalidad elegida
+                if temporalidad == "Día":
+                    df_reporte['Periodo'] = df_reporte['Fecha Evaluación'].dt.strftime('%Y-%m-%d')
+                elif temporalidad == "Semana":
+                    # Formato: Año-Semana (Ej: 2024-W01)
+                    df_reporte['Periodo'] = df_reporte['Fecha Evaluación'].dt.strftime('%Y-S%V')
+                elif temporalidad == "Mes":
+                    df_reporte['Periodo'] = df_reporte['Fecha Evaluación'].dt.strftime('%Y-%m')
+                elif temporalidad == "Año":
+                    df_reporte['Periodo'] = df_reporte['Fecha Evaluación'].dt.strftime('%Y')
+
+                # 3. Lógica de renderizado según Nivel de Agrupación
+                if nivel_agrupacion == "Resumen General por Fundo":
+                    # Agrupamos solo por Fundo
+                    for fundo in fundos_seleccionados:
+                        df_grupo = df_reporte[df_reporte['Fundo'] == fundo].copy()
+                        if df_grupo.empty: continue
                         
-                    if 'General' in tipo_reporte:
-                        fig, ax = plt.subplots(figsize=(13, 8))
-                        titulo = f'EVOLUCIÓN DE MATERIA SECA POR FECHA\nFUNDO: {fundo} | LOTE: {lote} ({hoja_seleccionada})'
-                        procesar_y_graficar(ax, df_grupo, titulo, x_col='Fecha Evaluación')
-                        plt.tight_layout()
-                        st.pyplot(fig)
-                        
-                    else:
-                        ultima_fecha = df_grupo['Fecha Evaluación'].max()
-                        df_ultima = df_grupo[df_grupo['Fecha Evaluación'] == ultima_fecha].copy()
-                        
-                        if df_ultima.empty or 'Calibre' not in df_ultima.columns:
-                            st.warning(f"No hay datos de calibre para el Fundo {fundo} - Lote {lote} en la fecha {ultima_fecha}.")
-                            continue
+                        if 'General' in tipo_reporte:
+                            fig, ax = plt.subplots(figsize=(13, 8))
+                            titulo = f'EVOLUCIÓN DE MS POR {temporalidad.upper()}\nRESUMEN FUNDO: {fundo} ({hoja_seleccionada})'
+                            procesar_y_graficar(ax, df_grupo, titulo, x_col='Periodo')
+                            plt.tight_layout()
+                            st.pyplot(fig)
+                        else:
+                            # Buscar la fecha real máxima en el grupo filtrado
+                            ultima_fecha = df_grupo['Fecha Evaluación'].max()
+                            df_ultima = df_grupo[df_grupo['Fecha Evaluación'] == ultima_fecha].copy()
                             
-                        fig, ax = plt.subplots(figsize=(13, 8))
-                        titulo = f'EVALUACIÓN DE CALIDAD POR CALIBRES (Fecha: {ultima_fecha})\nFUNDO: {fundo} | LOTE: {lote} ({hoja_seleccionada})'
-                        procesar_y_graficar(ax, df_ultima, titulo, x_col='Calibre')
-                        plt.tight_layout()
-                        st.pyplot(fig)
+                            if df_ultima.empty or 'Calibre' not in df_ultima.columns:
+                                st.warning(f"No hay datos de calibre para el Fundo {fundo} en la fecha {ultima_fecha.strftime('%Y-%m-%d')}.")
+                                continue
+                                
+                            fig, ax = plt.subplots(figsize=(13, 8))
+                            titulo = f'EVALUACIÓN DE CALIDAD POR CALIBRES (Fecha: {ultima_fecha.strftime("%Y-%m-%d")})\nRESUMEN FUNDO: {fundo} ({hoja_seleccionada})'
+                            procesar_y_graficar(ax, df_ultima, titulo, x_col='Calibre')
+                            plt.tight_layout()
+                            st.pyplot(fig)
+                            
+                else: # Detalle Específico por Lote
+                    grupos = df_reporte.groupby(['Fundo', 'Lote'])
+                    for (fundo, lote), df_grupo in grupos:
+                        if df_grupo.empty: continue
+                        
+                        if 'General' in tipo_reporte:
+                            fig, ax = plt.subplots(figsize=(13, 8))
+                            titulo = f'EVOLUCIÓN DE MS POR {temporalidad.upper()}\nFUNDO: {fundo} | LOTE: {lote} ({hoja_seleccionada})'
+                            procesar_y_graficar(ax, df_grupo, titulo, x_col='Periodo')
+                            plt.tight_layout()
+                            st.pyplot(fig)
+                        else:
+                            ultima_fecha = df_grupo['Fecha Evaluación'].max()
+                            df_ultima = df_grupo[df_grupo['Fecha Evaluación'] == ultima_fecha].copy()
+                            
+                            if df_ultima.empty or 'Calibre' not in df_ultima.columns:
+                                st.warning(f"No hay datos de calibre para el Fundo {fundo} - Lote {lote} en la fecha {ultima_fecha.strftime('%Y-%m-%d')}.")
+                                continue
+                                
+                            fig, ax = plt.subplots(figsize=(13, 8))
+                            titulo = f'EVALUACIÓN DE CALIDAD POR CALIBRES (Fecha: {ultima_fecha.strftime("%Y-%m-%d")})\nFUNDO: {fundo} | LOTE: {lote} ({hoja_seleccionada})'
+                            procesar_y_graficar(ax, df_ultima, titulo, x_col='Calibre')
+                            plt.tight_layout()
+                            st.pyplot(fig)
     else:
         st.error("❌ ERROR: Faltan las columnas requeridas ('Fundo', 'Lote', 'Fecha Evaluación', 'Materia Seca (%)').")
 else:
