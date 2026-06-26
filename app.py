@@ -16,14 +16,17 @@ def cargar_datos(archivo, hoja):
     df_temp = pd.read_excel(archivo, sheet_name=hoja)
     df_temp['Variedad'] = hoja
     
-    if all(col in df_temp.columns for col in ['Fecha Evaluación', 'Materia Seca (%)', 'Lote']):
+    # Se añade 'Fundo' a las columnas requeridas obligatorias
+    columnas_requeridas = ['Fecha Evaluación', 'Materia Seca (%)', 'Lote', 'Fundo']
+    
+    if all(col in df_temp.columns for col in columnas_requeridas):
         df_temp['Fecha Evaluación'] = pd.to_datetime(df_temp['Fecha Evaluación']).dt.strftime('%y-%m-%d')
         df_temp['Materia Seca (%)'] = pd.to_numeric(df_temp['Materia Seca (%)'], errors='coerce')
 
         if df_temp['Materia Seca (%)'].mean() <= 2.0:
             df_temp['Materia Seca (%)'] = df_temp['Materia Seca (%)'] * 100
             
-        return df_temp.dropna(subset=['Lote', 'Materia Seca (%)']).copy()
+        return df_temp.dropna(subset=['Fundo', 'Lote', 'Materia Seca (%)']).copy()
     else:
         return None
 
@@ -122,20 +125,29 @@ st.sidebar.header("1. Carga de Datos")
 uploaded_file = st.sidebar.file_uploader("Sube tu archivo Excel", type=["xlsx", "xls"])
 
 if uploaded_file is not None:
-    # Leer las hojas del Excel
     xls = pd.ExcelFile(uploaded_file)
     hojas = xls.sheet_names
     
     hoja_seleccionada = st.sidebar.selectbox("Selecciona la Hoja (Variedad):", hojas)
-    
-    # Cargar datos de la hoja seleccionada
     df = cargar_datos(uploaded_file, hoja_seleccionada)
     
     if df is not None:
         st.sidebar.success(f"Datos listos: {len(df)} registros")
         
         st.sidebar.header("2. Filtros de Reporte")
-        lotes_disponibles = sorted(df['Lote'].unique().tolist())
+        
+        # Filtro 1: Selección de Fundos
+        fundos_disponibles = sorted(df['Fundo'].unique().tolist())
+        fundos_seleccionados = st.sidebar.multiselect("Selecciona los Fundos:", fundos_disponibles)
+        
+        # Filtrar el DataFrame según los fundos seleccionados para actualizar la lista de lotes
+        if fundos_seleccionados:
+            df_filtrado_fundo = df[df['Fundo'].isin(fundos_seleccionados)]
+        else:
+            df_filtrado_fundo = df.copy()
+            
+        # Filtro 2: Selección de Lotes (Dinámico según los fundos seleccionados)
+        lotes_disponibles = sorted(df_filtrado_fundo['Lote'].unique().tolist())
         lotes_seleccionados = st.sidebar.multiselect("Selecciona los Lotes:", lotes_disponibles)
         
         tipo_reporte = st.sidebar.radio(
@@ -143,41 +155,50 @@ if uploaded_file is not None:
             ['Reporte General (Evolución por Fecha)', 'Desglose por Calibres (Última Evaluación)']
         )
         
-        # Botón para generar
         generar = st.sidebar.button("Generar Reportes", type="primary")
         
         # ==========================================
         # RENDERIZADO DE GRÁFICOS
         # ==========================================
-        if generar and lotes_seleccionados:
-            sns.set_theme(style="white", rc={"axes.edgecolor": ".8", "axes.linewidth": 1})
-            
-            for lote in lotes_seleccionados:
-                df_lote = df[df['Lote'] == lote].copy()
+        if generar:
+            if not fundos_seleccionados:
+                st.warning("⚠️ Selecciona al menos un Fundo de la lista lateral.")
+            elif not lotes_seleccionados:
+                st.warning("⚠️ Selecciona al menos un Lote de la lista lateral.")
+            else:
+                sns.set_theme(style="white", rc={"axes.edgecolor": ".8", "axes.linewidth": 1})
                 
-                if 'General' in tipo_reporte:
-                    fig, ax = plt.subplots(figsize=(13, 8))
-                    titulo = f'EVOLUCIÓN DE MATERIA SECA POR FECHA\nLOTE EVALUADO: {lote} ({hoja_seleccionada})'
-                    procesar_y_graficar(ax, df_lote, titulo, x_col='Fecha Evaluación')
-                    plt.tight_layout()
-                    st.pyplot(fig)
-                    
-                else:
-                    ultima_fecha = df_lote['Fecha Evaluación'].max()
-                    df_ultima = df_lote[df_lote['Fecha Evaluación'] == ultima_fecha].copy()
-                    
-                    if df_ultima.empty or 'Calibre' not in df_ultima.columns:
-                        st.warning(f"No hay datos de calibre para el lote {lote} en la fecha {ultima_fecha}.")
+                # Filtrar datos por los Fundos y Lotes seleccionados definitivamente
+                df_reporte = df_filtrado_fundo[df_filtrado_fundo['Lote'].isin(lotes_seleccionados)].copy()
+                
+                # Agrupamiento y procesamiento por cada combinación única de Fundo y Lote
+                grupos = df_reporte.groupby(['Fundo', 'Lote'])
+                
+                for (fundo, lote), df_grupo in grupos:
+                    if df_grupo.empty:
                         continue
                         
-                    fig, ax = plt.subplots(figsize=(13, 8))
-                    titulo = f'EVALUACIÓN DE CALIDAD POR CALIBRES (Fecha: {ultima_fecha})\nLOTE EVALUADO: {lote} ({hoja_seleccionada})'
-                    procesar_y_graficar(ax, df_ultima, titulo, x_col='Calibre')
-                    plt.tight_layout()
-                    st.pyplot(fig)
-        elif generar and not lotes_seleccionados:
-            st.warning("⚠️ Selecciona al menos un lote de la lista lateral.")
+                    if 'General' in tipo_reporte:
+                        fig, ax = plt.subplots(figsize=(13, 8))
+                        titulo = f'EVOLUCIÓN DE MATERIA SECA POR FECHA\nFUNDO: {fundo} | LOTE: {lote} ({hoja_seleccionada})'
+                        procesar_y_graficar(ax, df_grupo, titulo, x_col='Fecha Evaluación')
+                        plt.tight_layout()
+                        st.pyplot(fig)
+                        
+                    else:
+                        ultima_fecha = df_grupo['Fecha Evaluación'].max()
+                        df_ultima = df_grupo[df_grupo['Fecha Evaluación'] == ultima_fecha].copy()
+                        
+                        if df_ultima.empty or 'Calibre' not in df_ultima.columns:
+                            st.warning(f"No hay datos de calibre para el Fundo {fundo} - Lote {lote} en la fecha {ultima_fecha}.")
+                            continue
+                            
+                        fig, ax = plt.subplots(figsize=(13, 8))
+                        titulo = f'EVALUACIÓN DE CALIDAD POR CALIBRES (Fecha: {ultima_fecha})\nFUNDO: {fundo} | LOTE: {lote} ({hoja_seleccionada})'
+                        procesar_y_graficar(ax, df_ultima, titulo, x_col='Calibre')
+                        plt.tight_layout()
+                        st.pyplot(fig)
     else:
-        st.error("❌ ERROR: Faltan las columnas requeridas ('Fecha Evaluación', 'Lote', 'Materia Seca (%)').")
+        st.error("❌ ERROR: Faltan las columnas requeridas ('Fundo', 'Lote', 'Fecha Evaluación', 'Materia Seca (%)').")
 else:
     st.info("Por favor, sube un archivo Excel en el panel izquierdo para comenzar.")
